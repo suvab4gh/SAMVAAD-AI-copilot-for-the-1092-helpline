@@ -5,7 +5,7 @@ import type { Analysis } from '../domain/analysis';
 import { newCall, transition, type Action, type Call, type CallEvent, type EscalationReason } from '../domain/callStateMachine';
 import { LANGUAGES, type LanguageCode } from '../domain/languages';
 import { classifyReply, hasDistressSignal } from '../domain/text';
-import type { Audio, CallAnalyzer, CallRepository, Logger, SpeechToText, TextToSpeech } from './ports';
+import type { Audio, CallAnalyzer, CallEventRecord, CallRepository, Logger, Metrics, SpeechToText, TextToSpeech } from './ports';
 
 /** What the caller gave us: recorded audio, or typed text (demo mode only, enforced by the inbound adapter). */
 export type CallerInput = { audio: Audio } | { text: string };
@@ -27,6 +27,7 @@ export interface CallServiceDeps {
   analyzer: CallAnalyzer;
   repo: CallRepository;
   log: Logger;
+  metrics: Metrics;
   language: LanguageCode;
 }
 
@@ -37,8 +38,14 @@ export class CallService {
 
   async start(id: string): Promise<Call> {
     const call = newCall(id);
-    await this.deps.repo.save(call);
+    await this.deps.repo.save(call, { from: null, to: call.state, action: 'created' });
+    this.deps.metrics.inc('samvaad_calls_started_total');
     return call;
+  }
+
+  /** The audit trail shown in the officer console timeline. */
+  history(id: string): Promise<CallEventRecord[]> {
+    return this.deps.repo.events(id);
   }
 
   async get(id: string): Promise<Call> {
@@ -73,7 +80,8 @@ export class CallService {
     const t = transition(call, event);
     if (t.action === 'rejected') return { call, action: 'rejected' };
 
-    await this.deps.repo.save(t.call);
+    await this.deps.repo.save(t.call, { from: call.state, to: t.call.state, action: t.action, reason: t.reason });
+    this.deps.metrics.inc('samvaad_call_transitions_total', { to: t.call.state, reason: t.reason });
     this.deps.log.info('call.transition', { callId: call.id, from: call.state, to: t.call.state, action: t.action, reason: t.reason });
 
     const text = this.speechFor(t.action, t.call);

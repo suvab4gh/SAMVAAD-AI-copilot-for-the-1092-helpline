@@ -19,8 +19,16 @@ services:
     volumes: ["samvaad-data:/app/data"]
     depends_on: [ollama]
     restart: unless-stopped
+    # Least privilege: if the app is ever compromised it cannot write outside /app/data, gain privileges or use raw sockets.
+    read_only: true
+    tmpfs: ["/tmp"] # tsx compiles TypeScript into the temp dir
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 512m
+    pids_limit: 256
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "5" } } # bounded disk use
   ollama:
-    image: ollama/ollama
+    image: ollama/ollama # not published on a host port: only the app can reach it
     volumes: ["ollama-models:/root/.ollama"]
     restart: unless-stopped
 volumes:

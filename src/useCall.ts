@@ -1,7 +1,7 @@
 // All call/session logic for the officer console. App.tsx only renders what this hook returns.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Analysis, CallState, ClientMessage, EscalationReason, ServerMessage, StartCallResponse } from '../shared/protocol';
+import type { Analysis, CallEventRecord, CallState, ClientMessage, EscalationReason, ServerMessage, StartCallResponse } from '../shared/protocol';
 
 export type UiState = CallState | 'CONNECTING' | 'RECORDING' | 'PROCESSING';
 type Speech = NonNullable<Extract<ServerMessage, { type: 'STATE' }>['speech']>;
@@ -39,6 +39,7 @@ export function useCall() {
   const [transcript, setTranscript] = useState('');
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [reason, setReason] = useState<EscalationReason | undefined>();
+  const [events, setEvents] = useState<CallEventRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [generation, setGeneration] = useState(0); // bump to start a fresh call
 
@@ -78,6 +79,7 @@ export function useCall() {
         setTranscript(m.transcript);
         setAnalysis(m.analysis);
         setReason(m.reason);
+        setEvents(m.events);
         terminal = m.state === 'CONFIRMED' || m.state === 'ESCALATED';
         if (m.speech) speak(m.speech, s.language);
       };
@@ -94,6 +96,7 @@ export function useCall() {
     setTranscript('');
     setAnalysis(null);
     setReason(undefined);
+    setEvents([]);
     setError(null);
 
     fetch('/api/calls', { method: 'POST' })
@@ -177,10 +180,13 @@ export function useCall() {
 
   return {
     ui,
+    callState,
     session,
     transcript,
     analysis,
     reason,
+    events,
+    connected,
     error,
     startRecording,
     stopRecording,

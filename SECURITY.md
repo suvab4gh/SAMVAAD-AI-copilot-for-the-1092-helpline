@@ -17,4 +17,8 @@ SAMVAAD processes calls from people who may be in danger. Please report vulnerab
 - [ ] Behind HTTPS and officer login / VPN (see ADR-0005); behind a proxy set `TRUST_PROXY=1` (and `ALLOWED_ORIGINS` if it rewrites Host)
 - [ ] Hosted in India; model servers on your own network
 - [ ] Disk encryption for `/app/data`; `RETENTION_DAYS` agreed with the data owner
-- [ ] `npm audit --omit=dev` clean; image rebuilt monthly
+- [ ] `npm audit --omit=dev` clean; merge Dependabot PRs weekly (npm, Actions, base image); image rebuilt monthly
+- [ ] `/metrics` and `/readyz` not reachable from the internet (block at the proxy), or set `METRICS_TOKEN`
+- [ ] Container runs with the `docker-compose.yml` hardening (read-only root, no capabilities, no-new-privileges)
+- [ ] Nightly `npm run backup -- /backups/calls-$(date +%F).db`, copied off the host, restore tested once
+- [ ] Alerts on: `/readyz` failing, `samvaad_provider_circuit_open == 1`, `samvaad_provider_busy_total` rising

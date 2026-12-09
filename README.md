@@ -37,12 +37,15 @@ Other models: see `.env.example` and [ADR-0002](docs/adr/0002-open-source-openai
 | Command | Does |
 |---|---|
 | `npm run dev` | Server + UI with hot reload |
-| `npm test` | 25 tests, about 1 s |
+| `npm test` | 32 tests, about 1 s |
 | `npm run check` | types + tests + build (CI runs this) |
 | `npm start` | production mode (needs real config, see `.env.example`) |
+| `npm run loadtest -- http://localhost:3000 200 2000` | 2,000 simulated calls, 200 at a time (demo mode) |
+| `npm run backup -- backup.db` | online, consistent copy of the database |
 
 ## Docs
 - 🗺️ [Architecture](docs/ARCHITECTURE.md): how the code fits together
+- 📈 [Scaling & failure modes](docs/SCALING.md): what breaks, what happens, how far it goes
 - 📒 [Change log + learning journal](docs/CHANGELOG.md): what changed, when, why
 - ⚖️ [Decisions (ADRs)](docs/adr/README.md): why we chose X over Y
 - 🛣️ [Roadmap](docs/ROADMAP.md): what's next

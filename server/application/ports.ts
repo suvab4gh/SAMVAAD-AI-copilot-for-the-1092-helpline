@@ -2,7 +2,7 @@
 // Adapters in server/adapters implement these; tests use in-memory fakes.
 
 import type { Analysis } from '../domain/analysis';
-import type { Call } from '../domain/callStateMachine';
+import type { Action, Call, CallState, EscalationReason } from '../domain/callStateMachine';
 import type { LanguageCode } from '../domain/languages';
 
 export interface Audio {
@@ -25,11 +25,28 @@ export interface CallAnalyzer {
   analyze(transcript: string, language: LanguageCode): Promise<Analysis | null>;
 }
 
+/** One row of the append-only audit trail: who/what moved a call, and why. */
+export interface CallEventRecord {
+  at: string; // ISO-8601 UTC, set by the database
+  from: CallState | null; // null = call created
+  to: CallState;
+  action: Action | 'created';
+  reason?: EscalationReason;
+}
+
 export interface CallRepository {
   load(id: string): Promise<Call | null>;
-  save(call: Call): Promise<void>;
-  /** Deletes calls older than `days`; returns how many were removed. */
+  /** Saves the call and appends its audit event in ONE transaction: state and history never disagree. */
+  save(call: Call, event: Omit<CallEventRecord, 'at'>): Promise<void>;
+  events(id: string): Promise<CallEventRecord[]>;
+  /** Deletes calls (and their events) older than `days`; returns how many calls were removed. */
   purgeOlderThan(days: number): Promise<number>;
+  /** Readiness probe: throws if the store is unusable. */
+  ping(): Promise<void>;
+}
+
+export interface Metrics {
+  inc(name: string, labels?: Record<string, string | undefined>, by?: number): void;
 }
 
 export interface Logger {

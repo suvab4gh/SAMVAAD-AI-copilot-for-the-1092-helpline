@@ -5,7 +5,8 @@ import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, WebSocket } from 'ws';
 import { CallNotFoundError, EmptyInputError, type CallService, type CallerInput, type Outcome } from '../application/callService';
-import type { Logger } from '../application/ports';
+import type { CallEventRecord, Logger } from '../application/ports';
+import { BusyError } from './resilience';
 import type { Call } from '../domain/callStateMachine';
 import type { Config } from '../config';
 import { AUDIO_MIME_TYPES, MAX_AUDIO_BYTES, MAX_TEXT_CHARS, type ServerMessage } from '../../shared/protocol';
@@ -42,9 +43,11 @@ export function parseClientMessage(raw: string, demoMode: boolean): { kind: 'utt
   return { error: 'message needs audio or text' };
 }
 
-const stateMessage = (call: Call, o?: Outcome): ServerMessage => ({
+const stateMessage = (call: Call, events: CallEventRecord[], o?: Outcome): ServerMessage => ({
   type: 'STATE',
+  callId: call.id,
   state: call.state,
+  events,
   action: o?.action,
   reason: o?.reason,
   transcript: call.transcript,
@@ -85,7 +88,10 @@ export function attachWebSocket(server: Server, cfg: Config, calls: CallService,
     }, 30_000);
 
     // Reconnects resume from the database, so a dropped connection loses nothing.
-    calls.get(callId).then((c) => send(stateMessage(c)), () => send({ type: 'ERROR', message: 'call not found' }));
+    Promise.all([calls.get(callId), calls.history(callId)]).then(
+      ([c, ev]) => send(stateMessage(c, ev)),
+      () => send({ type: 'ERROR', message: 'call not found' }),
+    );
 
     ws.on('message', async (data) => {
       if (!allowMessage(callId)) return send({ type: 'ERROR', message: 'too many messages' });
@@ -94,12 +100,13 @@ export function attachWebSocket(server: Server, cfg: Config, calls: CallService,
       try {
         const o = parsed.kind === 'utterance' ? await calls.handleUtterance(callId, parsed.input) : await calls.handleReply(callId, parsed.input);
         if (o.action === 'rejected') return send({ type: 'ERROR', message: `not allowed while call is ${o.call.state}` });
-        send(stateMessage(o.call, o));
+        send(stateMessage(o.call, await calls.history(callId), o));
       } catch (e) {
         if (e instanceof EmptyInputError) return send({ type: 'ERROR', message: 'could not hear anything, please try again' });
+        if (e instanceof BusyError) return send({ type: 'ERROR', message: 'speech service at capacity: handle this call manually' });
         if (e instanceof CallNotFoundError) return send({ type: 'ERROR', message: 'call not found' });
         log.error('ws.message_failed', { callId, error: String(e) });
-        send({ type: 'ERROR', message: 'speech service unavailable, please try again' });
+        send({ type: 'ERROR', message: 'speech service unavailable: try again, or handle this call manually' });
       }
     });
 

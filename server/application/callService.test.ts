@@ -10,7 +10,7 @@ const silent: Logger = { info() {}, warn() {}, error() {} };
 async function setup(over: { analyzer?: CallAnalyzer; stt?: SpeechToText } = {}) {
   const repo = await SqliteCallRepository.open(':memory:'); // also exercises the migrations
   const stt: SpeechToText = over.stt ?? { transcribe: async () => 'আমাদের পাড়ায় জল আসছে না' };
-  const svc = new CallService({ stt, tts: noTTS, analyzer: over.analyzer ?? mockAnalyzer, repo, log: silent, language: 'bn-IN' });
+  const svc = new CallService({ stt, tts: noTTS, analyzer: over.analyzer ?? mockAnalyzer, repo, log: silent, metrics: { inc() {} }, language: 'bn-IN' });
   return { svc, repo };
 }
 
@@ -28,6 +28,8 @@ test('full flow: audio -> read-back -> spoken yes -> CONFIRMED, persisted', asyn
   const o2 = await svc.handleReply('c1', audio);
   assert.equal(o2.call.state, 'CONFIRMED');
   assert.equal((await repo.load('c1'))?.state, 'CONFIRMED');
+  // every step is in the audit trail, in order
+  assert.deepEqual((await svc.history('c1')).map((e) => e.to), ['UNVERIFIED', 'VERIFYING', 'CONFIRMED']);
 });
 
 test('distress skips the LLM entirely and escalates', async () => {

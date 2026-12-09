@@ -1,6 +1,6 @@
 // Inbound HTTP adapter: security headers, health check, and "start a call" (issues a signed token).
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { CallService } from '../application/callService';
 import type { Logger } from '../application/ports';
@@ -33,7 +33,14 @@ export function rateLimiter(limit: number, windowMs: number) {
   };
 }
 
-export function createHttpApp(cfg: Config, calls: CallService, log: Logger): Express {
+/** Operational probes, wired in the composition root. */
+export interface Ops {
+  /** Throws when this instance must not receive traffic (e.g. database unusable). */
+  ready(): Promise<Record<string, unknown>>;
+  metrics(): string;
+}
+
+export function createHttpApp(cfg: Config, calls: CallService, log: Logger, ops: Ops): Express {
   const app = express();
   app.disable('x-powered-by');
   if (cfg.trustProxy) app.set('trust proxy', 1); // only behind a reverse proxy you control, or req.ip is spoofable
@@ -52,11 +59,33 @@ export function createHttpApp(cfg: Config, calls: CallService, log: Logger): Exp
     next();
   });
 
+  // liveness: the process answers. Restart it if this fails.
   app.get('/healthz', (_req, res) => {
     res.json({ ok: true });
   });
 
-  const allowStart = rateLimiter(10, 60_000);
+  // readiness: dependencies usable. Take it out of the load balancer if this fails, don't restart it.
+  app.get('/readyz', async (_req, res) => {
+    try {
+      res.json({ ok: true, ...(await ops.ready()) });
+    } catch (e) {
+      log.error('readyz.failed', { error: String(e) });
+      res.status(503).json({ ok: false });
+    }
+  });
+
+  // Prometheus scrape target. Counts only, no call data; still keep it internal (see SECURITY.md).
+  const sha = (v: string) => createHash('sha256').update(v).digest(); // equal length for timingSafeEqual
+  const metricsAuth = cfg.metricsToken ? sha(`Bearer ${cfg.metricsToken}`) : null;
+  app.get('/metrics', (req, res) => {
+    if (metricsAuth && !timingSafeEqual(sha(req.headers.authorization ?? ''), metricsAuth)) {
+      res.status(401).end();
+      return;
+    }
+    res.type('text/plain; version=0.0.4').send(ops.metrics());
+  });
+
+  const allowStart = rateLimiter(cfg.callsPerMinutePerIp, 60_000);
   app.post('/api/calls', async (req, res) => {
     if (!isAllowedOrigin(req.headers.origin, req.headers.host, cfg.allowedOrigins)) {
       res.status(403).json({ error: 'origin not allowed' });

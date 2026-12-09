@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { signCallToken, verifyCallToken } from './token';
 import { redact } from './logger';
-import { isAllowedOrigin, rateLimiter } from './http';
+import { createHttpApp, isAllowedOrigin, rateLimiter } from './http';
 import { parseClientMessage } from './ws';
 import { SqliteCallRepository } from './sqliteCallRepository';
 import { loadConfig } from '../config';
@@ -52,10 +52,14 @@ test('ws message validation', () => {
 
 test('sqlite repo: save/load round-trip, upsert, purge', async () => {
   const repo = await SqliteCallRepository.open(':memory:');
-  await repo.save({ id: 'a', state: 'UNVERIFIED', failures: 0, transcript: '', analysis: null });
-  await repo.save({ id: 'a', state: 'VERIFYING', failures: 1, transcript: 'জল', analysis: null });
+  await repo.save({ id: 'a', state: 'UNVERIFIED', failures: 0, transcript: '', analysis: null }, { from: null, to: 'UNVERIFIED', action: 'created' });
+  await repo.save({ id: 'a', state: 'VERIFYING', failures: 1, transcript: 'জল', analysis: null }, { from: 'UNVERIFIED', to: 'VERIFYING', action: 'ask_citizen' });
   assert.deepEqual(await repo.load('a'), { id: 'a', state: 'VERIFYING', failures: 1, transcript: 'জল', analysis: null });
   assert.equal(await repo.load('missing'), null);
+  const ev = await repo.events('a');
+  assert.deepEqual(ev.map((e) => `${e.from}>${e.to}:${e.action}`), ['null>UNVERIFIED:created', 'UNVERIFIED>VERIFYING:ask_citizen']);
+  assert.match(ev[0].at, /^\d{4}-\d{2}-\d{2}T.*Z$/);
+  await repo.ping();
   assert.equal(await repo.purgeOlderThan(30), 0);
   await repo.close();
 });
@@ -148,4 +152,119 @@ test('ws upgrade: malformed request target is rejected, server keeps running (wa
   } finally {
     srv.close();
   }
+});
+
+// ---------- resilience (ADR-0007) ----------
+test('circuit breaker: opens after 3 failures, one probe after cool-off, closes on success', async () => {
+  const { CircuitBreaker } = await import('./resilience');
+  let t = 0;
+  const b = new CircuitBreaker('x', 3, 1000, () => t);
+  b.failure(); b.failure();
+  assert.equal(b.state, 'closed');
+  b.failure();
+  assert.equal(b.state, 'open');
+  assert.equal(b.allow(), false);
+  t = 1000;
+  assert.equal(b.allow(), true); // the single half-open probe
+  assert.equal(b.allow(), false); // nobody else while probing
+  b.success();
+  assert.equal(b.state, 'closed');
+});
+
+test('bulkhead: queues up to the limit, then refuses with BusyError', async () => {
+  const { Bulkhead, BusyError } = await import('./resilience');
+  const bh = new Bulkhead(1, 1);
+  let release!: () => void;
+  const first = bh.run(() => new Promise<void>((r) => (release = r)));
+  const second = bh.run(async () => 'queued-ran');
+  await assert.rejects(bh.run(async () => 'x'), BusyError);
+  release();
+  await first;
+  assert.equal(await second, 'queued-ran');
+});
+
+test('resilient analyzer: primary down -> fallback answers; both down -> null (human takes the call)', async () => {
+  const { ResilientAnalyzer, ResilientSTT, Bulkhead, CircuitBreaker } = await import('./resilience');
+  const { PromMetrics } = await import('./metrics');
+  const { mockAnalyzer } = await import('./mock');
+  const log = { info() {}, warn() {}, error() {} };
+  const m = new PromMetrics();
+  const down = { analyze: async () => null };
+  const chain = (a: typeof down | typeof mockAnalyzer, b: typeof down | typeof mockAnalyzer) => [
+    { id: 'llm:primary', impl: a, breaker: new CircuitBreaker('p') },
+    { id: 'llm:fallback', impl: b, breaker: new CircuitBreaker('f') },
+  ];
+  const r1 = new ResilientAnalyzer(chain(down, mockAnalyzer), new Bulkhead(2, 2), log, m);
+  assert.equal((await r1.analyze('জল নেই', 'bn-IN'))?.intent, 'water_issue');
+  const r2 = new ResilientAnalyzer(chain(down, down), new Bulkhead(2, 2), log, m);
+  assert.equal(await r2.analyze('জল নেই', 'bn-IN'), null);
+  assert.match(m.render(), /samvaad_provider_failures_total\{provider="llm:primary"\} 2/);
+
+  const failing = { transcribe: async () => { throw new Error('gpu down'); } };
+  const ok = { transcribe: async () => 'জল নেই' };
+  const stt = new ResilientSTT(
+    [{ id: 'stt:primary', impl: failing, breaker: new CircuitBreaker('s1') }, { id: 'stt:fallback', impl: ok, breaker: new CircuitBreaker('s2') }],
+    new Bulkhead(2, 2), log, m,
+  );
+  assert.equal(await stt.transcribe({ data: Buffer.from('x'), mimeType: 'audio/webm' }, 'bn-IN'), 'জল নেই');
+});
+
+test('metrics: prometheus text format, labels escaped, gauges read at scrape time', async () => {
+  const { PromMetrics } = await import('./metrics');
+  const m = new PromMetrics();
+  m.inc('a_total', { to: 'ESCALATED', reason: undefined });
+  m.inc('a_total', { to: 'ESCALATED' });
+  let n = 1;
+  m.gauge('g', { x: 'q"uote' }, () => n);
+  n = 5;
+  const out = m.render();
+  assert.match(out, /# TYPE a_total counter\na_total\{to="ESCALATED"\} 2/);
+  assert.match(out, /g\{x="q_uote"\} 5/);
+});
+
+test('http: /metrics requires the bearer token when METRICS_TOKEN is set; /readyz 503 when not ready', async () => {
+  const cfg = loadConfig({ DEMO_MODE: '1', METRICS_TOKEN: 'm-secret' });
+  const ops = { ready: async () => { throw new Error('db down'); }, metrics: () => 'samvaad_up 1\n' };
+  const log = { info() {}, warn() {}, error() {} };
+  const server = createHttpApp(cfg, {} as never, log, ops).listen(0);
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  try {
+    assert.equal((await fetch(`${base}/metrics`)).status, 401);
+    assert.equal((await fetch(`${base}/metrics`, { headers: { Authorization: 'Bearer wrong' } })).status, 401);
+    const ok = await fetch(`${base}/metrics`, { headers: { Authorization: 'Bearer m-secret' } });
+    assert.equal(await ok.text(), 'samvaad_up 1\n');
+    assert.equal((await fetch(`${base}/readyz`)).status, 503);
+  } finally {
+    server.close();
+  }
+});
+
+test('bulkhead: a freed slot goes to the queued task, never above the limit', async () => {
+  const { Bulkhead } = await import('./resilience');
+  const b = new Bulkhead(1, 5);
+  let peak = 0;
+  const watch = <T>(p: Promise<T>) => () => ((peak = Math.max(peak, b.load.active)), p);
+  let release!: () => void;
+  const first = b.run(watch(new Promise<void>((r) => (release = r))));
+  const queued = b.run(watch(Promise.resolve()));
+  let late: Promise<void> | undefined;
+  release();
+  queueMicrotask(() => (late = b.run(watch(Promise.resolve())))); // lands between "slot freed" and "waiter wakes"
+  await first;
+  await Promise.all([queued, late]);
+  assert.equal(peak, 1);
+  assert.deepEqual(b.load, { active: 0, queued: 0 });
+});
+
+test('breaker: a half-open probe refused by the bulkhead does not wedge the breaker', async () => {
+  const { BusyError, CircuitBreaker, ResilientAnalyzer } = await import('./resilience');
+  let t = 0;
+  const breaker = new CircuitBreaker('llm:primary', 1, 100, () => t);
+  breaker.failure(); // open
+  t = 200; // half-open
+  const busy = { run: async () => { throw new BusyError('full'); }, load: { active: 0, queued: 0 } };
+  const a = new ResilientAnalyzer([{ id: 'llm:primary', breaker, impl: { analyze: async () => null } }], busy as never, { info() {}, warn() {}, error() {} }, { inc() {} });
+  assert.equal(await a.analyze('x', 'bn-IN'), null);
+  assert.equal(breaker.allow(), true); // next request may probe
 });

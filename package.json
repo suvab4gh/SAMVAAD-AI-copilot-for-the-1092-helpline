@@ -1,7 +1,7 @@
 {
   "name": "samvaad",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "tsx watch --ignore ./src --ignore ./data server/index.ts",
@@ -10,7 +10,9 @@
     "test": "tsx --test 'server/**/*.test.ts'",
     "lint": "tsc --noEmit",
     "check": "npm run lint && npm test && npm run build",
-    "clean": "rm -rf dist"
+    "clean": "rm -rf dist",
+    "backup": "tsx server/backup.ts",
+    "loadtest": "node scripts/loadtest.mjs"
   },
   "dependencies": {
     "dotenv": "^17.2.3",
@@ -21,6 +23,7 @@
     "ws": "^8.20.0"
   },
   "devDependencies": {
+    "@fontsource/atkinson-hyperlegible": "^5.3.1",
     "@tailwindcss/vite": "^4.1.14",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",

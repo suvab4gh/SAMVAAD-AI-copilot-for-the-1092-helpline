@@ -5,6 +5,66 @@ Newest first. Add an entry for every PR (copy the block at the bottom).
 
 ---
 
+## v0.3.0: Production hardening + officer console redesign (2026-12-09)
+
+### 13. Fail safe to a human when AI servers break or fill up
+- **When**: 2026-12-09
+- **What**: STT and LLM now go through a **bulkhead** (`AI_MAX_CONCURRENT`, `AI_MAX_QUEUE`), a **circuit breaker** per provider, and an optional **fallback provider** (`LLM_FALLBACK_*`, `STT_FALLBACK_*`). If everything fails, the call is escalated with the reason "AI service could not process this call".
+- **Why**: Before this, a slow GPU made every call wait out its timeout, and an overloaded one got even more requests. On a helpline, the caller must never hang.
+- **Where**: `server/adapters/resilience.ts`, `server/index.ts` (`providers()`), `server/config.ts`, [ADR-0007](adr/0007-resilience-and-observability.md), [SCALING.md](SCALING.md)
+- **Learn**: *Release It!* (Michael Nygard): stability patterns: bulkhead, circuit breaker, fail fast.
+  Two traps caught in self-review, both with tests:
+  1. A freed slot must be **handed** to the next waiter. Decrementing first lets a newcomer jump the queue and go over the limit.
+  2. A half-open probe that never ran must release the probe flag, or the breaker stays stuck.
+
+### 14. Audit trail for every call
+- **When**: 2026-12-09
+- **What**: Schema v3 adds a `call_events` table. Each state change is written **in the same transaction** as the call row (from, to, action, reason, time). The console shows it as "Call history".
+- **Why**: Auditors and officers need to know *why* a call was escalated, not just that it was.
+- **Where**: `server/adapters/sqliteCallRepository.ts`, `server/application/{ports,callService}.ts`, `shared/protocol.ts`
+- **Learn**: Atomic writes (`BEGIN IMMEDIATE … COMMIT`); append-only event logs.
+
+### 15. Ops endpoints, metrics, backup, load test
+- **When**: 2026-12-09
+- **What**: Added `/readyz` (DB check + breaker states, returns 503 when not ready) and `/metrics` (Prometheus text format, optional `METRICS_TOKEN`). Added `npm run backup` (online `VACUUM INTO`) and `npm run loadtest`. The per-IP call rate is now configurable.
+- **Why**: You can't run what you can't see. Probes let a load balancer stop sending traffic to a broken instance, and the backup is a consistent copy taken while the server is running.
+- **Where**: `server/adapters/{http,metrics}.ts`, `server/backup.ts`, `scripts/loadtest.mjs`
+- **Learn**: Liveness vs readiness probes; the RED method (rate, errors, duration).
+
+### 16. Supply-chain and container hardening
+- **When**: 2026-12-09
+- **What**: Dependabot now opens weekly grouped update PRs for npm, GitHub Actions and the Docker base image. In Compose, the app runs read-only with `cap_drop: ALL`, `no-new-privileges`, memory and process limits, and rotated logs.
+- **Why**: Security updates happen without effort, and a compromised process can do very little.
+- **Where**: `.github/dependabot.yml`, `docker-compose.yml`, `SECURITY.md` (operator checklist)
+- **Learn**: Principle of least privilege; Linux capabilities.
+
+### 17. Officer console redesign
+- **When**: 2026-12-09
+- **What**: The dark demo screen is replaced by a light app shell:
+  - A 4-step call progress rail. A step that was skipped is shown as skipped, not ticked.
+  - One "what to do now" panel with the only primary button.
+  - The AI's understanding, with a confidence meter that marks the 40% handover line.
+  - The audit history.
+  - Plain-English reasons, a "New here?" guide, and keyboard shortcuts R and N.
+  - The Atkinson Hyperlegible font, self-hosted.
+- **Why**: First-time officers and government IT staff could not tell what `UNVERIFIED` or `low_confidence` meant, or what to do next.
+- **Where**: `src/App.tsx`, `src/icons.tsx`, `src/index.css`, `src/useCall.ts`, [ADR-0008](adr/0008-officer-console-design-system.md)
+- **Learn**: WCAG 2.2 AA; "Don't make me think" (Steve Krug); progressive disclosure.
+
+### Verified on 2026-12-09
+- `npm run check`: types ✅, 32/32 tests ✅, build ✅.
+- Load test, mock AI, 4-core container: 200 callers at once, 2,000 calls, 3 runs, **0 failures**, p95 11–50 ms per step (see SCALING.md).
+- `/readyz` and `/metrics` checked live. The counters match the load test (3,000 calls).
+- Browser (Chromium, 1440 px and 375 px):
+  - Tested the water call (no, then yes), the fire escalation and the N shortcut.
+  - No console errors, and no horizontal scroll on mobile.
+- **Not verified**:
+  - Docker / Compose hardening, because there is no Docker daemon here.
+  - Real GPU model servers under load.
+  - A screen reader pass.
+
+---
+
 ## v0.2.0: Architecture revamp: Bengali-first, open-source, secure (2026-12-09)
 
 ### 1. Ports & adapters structure

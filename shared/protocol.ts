@@ -2,8 +2,9 @@
 
 import type { Analysis } from '../server/domain/analysis';
 import type { Action, CallState, EscalationReason } from '../server/domain/callStateMachine';
+import type { CallEventRecord } from '../server/application/ports';
 
-export type { Analysis, Action, CallState, EscalationReason };
+export type { Analysis, Action, CallState, EscalationReason, CallEventRecord };
 
 /** POST /api/calls response */
 export interface StartCallResponse {
@@ -22,7 +23,9 @@ export type ClientMessage =
 export type ServerMessage =
   | {
       type: 'STATE';
+      callId: string;
       state: CallState;
+      events: CallEventRecord[]; // audit trail, oldest first
       action?: Action;
       reason?: EscalationReason;
       transcript: string;

@@ -22,8 +22,14 @@ export interface Config {
   allowedOrigins: string[]; // empty = same origin only
   demoMode: boolean; // typed text input + mock providers
   timeoutMs: number;
+  callsPerMinutePerIp: number;
+  aiMaxConcurrent: number; // per port (STT, LLM): protects the GPU servers
+  aiMaxQueue: number; // beyond this, new work is refused and the call goes to a human
+  metricsToken: string; // set = /metrics needs `Authorization: Bearer <token>`
   llm: ProviderConfig;
+  llmFallback: ProviderConfig; // kind 'none' = no fallback
   stt: ProviderConfig;
+  sttFallback: ProviderConfig;
   tts: ProviderConfig & { voice: string };
 }
 
@@ -69,8 +75,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     allowedOrigins: (env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
     demoMode,
     timeoutMs: int(env.PROVIDER_TIMEOUT_MS, 20000),
+    callsPerMinutePerIp: int(env.RATE_LIMIT_CALLS_PER_MIN, 10),
+    aiMaxConcurrent: Math.max(1, int(env.AI_MAX_CONCURRENT, 8)), // 0 would deadlock the bulkhead
+    aiMaxQueue: int(env.AI_MAX_QUEUE, 32),
+    metricsToken: env.METRICS_TOKEN || '',
     llm: provider(env, 'LLM', 'mock'),
+    llmFallback: provider(env, 'LLM_FALLBACK', 'none'),
     stt: provider(env, 'STT', 'mock'),
+    sttFallback: provider(env, 'STT_FALLBACK', 'none'),
     tts: { ...provider(env, 'TTS', 'none'), voice: env.TTS_VOICE || '' },
   };
 

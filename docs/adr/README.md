@@ -11,3 +11,5 @@ Read these before changing the area they cover. New decision → copy `template.
 | [0004](0004-call-safety-policy.md) | Call state machine and escalation policy | accepted | 2026-12-09 |
 | [0005](0005-call-tokens-and-origin-check.md) | Signed call tokens + origin check (interim auth) | accepted | 2026-12-09 |
 | [0006](0006-container-deploy-and-builtin-sqlite.md) | Deploy as a container; built-in `node:sqlite` | accepted | 2026-12-09 |
+| [0007](0007-resilience-and-observability.md) | Fail safe to a human: bulkhead, circuit breaker, fallback, audit trail | accepted | 2026-12-09 |
+| [0008](0008-officer-console-design-system.md) | Officer console design system | accepted | 2026-12-09 |
