@@ -10,6 +10,9 @@ import { buildSystemPrompt } from '../application/prompt';
 import type { Audio, CallAnalyzer, Logger, SpeechToText, TextToSpeech } from '../application/ports';
 import type { ProviderConfig } from '../config';
 
+/** The provider answered, but refused this input. Not a provider failure. */
+export class RejectedInputError extends Error {}
+
 interface Opts extends ProviderConfig {
   timeoutMs: number;
   log: Logger;
@@ -25,6 +28,8 @@ async function call(opts: Opts, path: string, body: BodyInit, json: boolean): Pr
     body,
     signal: AbortSignal.timeout(opts.timeoutMs),
   });
+  // 400/413/415/422 = the server is fine but rejected this input (e.g. corrupt or silent audio)
+  if ([400, 413, 415, 422].includes(res.status)) throw new RejectedInputError(`${path} -> HTTP ${res.status}`);
   if (!res.ok) throw new Error(`${path} -> HTTP ${res.status}`);
   return res;
 }

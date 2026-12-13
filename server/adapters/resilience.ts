@@ -6,6 +6,8 @@
 import type { Analysis } from '../domain/analysis';
 import type { LanguageCode } from '../domain/languages';
 import type { Audio, CallAnalyzer, Logger, Metrics, SpeechToText } from '../application/ports';
+import { EmptyInputError } from '../application/callService';
+import { RejectedInputError } from './openaiCompatible';
 
 export class BusyError extends Error {}
 
@@ -136,6 +138,11 @@ export class ResilientSTT implements SpeechToText {
           p.breaker.release();
           this.metrics.inc('samvaad_provider_busy_total', { port: 'stt' });
           throw e;
+        }
+        if (e instanceof RejectedInputError) {
+          // the server is healthy, the clip is bad: one caller's noise must not open the breaker for everyone
+          p.breaker.success();
+          throw new EmptyInputError('audio rejected by speech service');
         }
         last = e;
         p.breaker.failure();

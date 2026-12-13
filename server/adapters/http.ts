@@ -92,7 +92,8 @@ export function createHttpApp(cfg: Config, calls: CallService, log: Logger, ops:
       return;
     }
     if (!allowStart(req.ip ?? 'unknown')) {
-      res.status(429).json({ error: 'too many calls, slow down' });
+      res.setHeader('Retry-After', '60'); // fixed 60 s window: the browser shows a countdown instead of failing
+      res.status(429).json({ error: 'too many new calls from this desk, wait a minute' });
       return;
     }
     try {

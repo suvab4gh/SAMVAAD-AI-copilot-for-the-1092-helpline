@@ -43,7 +43,9 @@ export function parseClientMessage(raw: string, demoMode: boolean): { kind: 'utt
   return { error: 'message needs audio or text' };
 }
 
-const stateMessage = (call: Call, events: CallEventRecord[], o?: Outcome): ServerMessage => ({
+type StateMessage = Extract<ServerMessage, { type: 'STATE' }>;
+
+const stateMessage = (call: Call, events: CallEventRecord[], o?: Outcome): StateMessage => ({
   type: 'STATE',
   callId: call.id,
   state: call.state,
@@ -55,12 +57,22 @@ const stateMessage = (call: Call, events: CallEventRecord[], o?: Outcome): Serve
   speech: o?.speech,
 });
 
-export function attachWebSocket(server: Server, cfg: Config, calls: CallService, log: Logger): WebSocketServer {
+export interface CallSockets {
+  wss: WebSocketServer;
+  /** Resolves when no message is being processed (or after `maxMs`): used for a graceful shutdown. */
+  idle(maxMs: number): Promise<void>;
+}
+
+export function attachWebSocket(server: Server, cfg: Config, calls: CallService, log: Logger): CallSockets {
   // base64 inflates by 4/3, plus JSON overhead
   const wss = new WebSocketServer({ noServer: true, maxPayload: Math.ceil(MAX_AUDIO_BYTES * 1.4) });
 
   // Keyed by call, not by socket, so reconnecting does not reset the allowance.
   const allowMessage = rateLimiter(20, 10_000);
+  // Every open tab on a call gets every STATE, so two consoles on one call never disagree.
+  const byCall = new Map<string, Set<WebSocket>>();
+  let inFlight = 0;
+  const history = (callId: string) => calls.history(callId).catch(() => [] as CallEventRecord[]); // audit read failing must not hide a saved state
 
   server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     // Node removes its own error listener on upgrade: without this, a client reset crashes the process.
@@ -79,6 +91,14 @@ export function attachWebSocket(server: Server, cfg: Config, calls: CallService,
 
   function onConnection(ws: WebSocket, callId: string) {
     const send = (m: ServerMessage) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(m));
+    const tabs = byCall.get(callId) ?? new Set<WebSocket>();
+    byCall.set(callId, tabs.add(ws));
+    // speech plays only in the tab that asked, otherwise two consoles talk over each other
+    const broadcast = (m: StateMessage) => {
+      send(m);
+      const quiet = JSON.stringify({ ...m, speech: undefined });
+      tabs.forEach((t) => t !== ws && t.readyState === WebSocket.OPEN && t.send(quiet));
+    };
     let alive = true;
     ws.on('pong', () => (alive = true));
     const heartbeat = setInterval(() => {
@@ -88,31 +108,53 @@ export function attachWebSocket(server: Server, cfg: Config, calls: CallService,
     }, 30_000);
 
     // Reconnects resume from the database, so a dropped connection loses nothing.
-    Promise.all([calls.get(callId), calls.history(callId)]).then(
+    Promise.all([calls.get(callId), history(callId)]).then(
       ([c, ev]) => send(stateMessage(c, ev)),
-      () => send({ type: 'ERROR', message: 'call not found' }),
+      (e) => {
+        if (e instanceof CallNotFoundError) return send({ type: 'ERROR', message: 'call not found: start a new call' });
+        log.error('ws.load_failed', { callId, error: String(e) });
+        send({ type: 'ERROR', message: 'could not load this call, reconnecting' });
+        ws.close(1011, 'load failed'); // the browser reconnects with backoff
+      },
     );
 
     ws.on('message', async (data) => {
       if (!allowMessage(callId)) return send({ type: 'ERROR', message: 'too many messages' });
       const parsed = parseClientMessage(data.toString(), cfg.demoMode);
       if ('error' in parsed) return send({ type: 'ERROR', message: parsed.error });
+      inFlight++;
       try {
         const o = parsed.kind === 'utterance' ? await calls.handleUtterance(callId, parsed.input) : await calls.handleReply(callId, parsed.input);
-        if (o.action === 'rejected') return send({ type: 'ERROR', message: `not allowed while call is ${o.call.state}` });
-        send(stateMessage(o.call, await calls.history(callId), o));
+        if (o.action === 'rejected') {
+          // the browser is out of date (missed a reply, other tab acted): say so AND resync it
+          send({ type: 'ERROR', message: `not allowed while call is ${o.call.state}` });
+          return send(stateMessage(o.call, await history(callId)));
+        }
+        broadcast(stateMessage(o.call, await history(callId), o));
       } catch (e) {
         if (e instanceof EmptyInputError) return send({ type: 'ERROR', message: 'could not hear anything, please try again' });
         if (e instanceof BusyError) return send({ type: 'ERROR', message: 'speech service at capacity: handle this call manually' });
         if (e instanceof CallNotFoundError) return send({ type: 'ERROR', message: 'call not found' });
         log.error('ws.message_failed', { callId, error: String(e) });
         send({ type: 'ERROR', message: 'speech service unavailable: try again, or handle this call manually' });
+      } finally {
+        inFlight--;
       }
     });
 
     ws.on('error', (e) => log.warn('ws.socket_error', { callId, error: String(e) }));
-    ws.on('close', () => clearInterval(heartbeat));
+    ws.on('close', () => {
+      clearInterval(heartbeat);
+      tabs.delete(ws);
+      if (!tabs.size) byCall.delete(callId);
+    });
   }
 
-  return wss;
+  return {
+    wss,
+    async idle(maxMs) {
+      const until = Date.now() + maxMs;
+      while (inFlight > 0 && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
+    },
+  };
 }

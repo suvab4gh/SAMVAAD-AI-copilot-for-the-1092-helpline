@@ -268,3 +268,70 @@ test('breaker: a half-open probe refused by the bulkhead does not wedge the brea
   assert.equal(await a.analyze('x', 'bn-IN'), null);
   assert.equal(breaker.allow(), true); // next request may probe
 });
+
+test('ws: every tab on a call gets the new state; a stale tab is resynced, not left behind', async () => {
+  const { createServer } = await import('node:http');
+  const { default: WebSocket } = await import('ws');
+  const { attachWebSocket } = await import('./ws');
+  const { CallService } = await import('../application/callService');
+  const { mockAnalyzer, noTTS } = await import('./mock');
+  const cfg = loadConfig({ DEMO_MODE: '1' });
+  const repo = await SqliteCallRepository.open(':memory:');
+  const log = { info() {}, warn() {}, error() {} };
+  const svc = new CallService({ stt: { transcribe: async () => 'x' }, tts: noTTS, analyzer: mockAnalyzer, repo, log, metrics: { inc() {} }, language: 'bn-IN' });
+  await svc.start('tabs');
+  const server = createServer();
+  const sockets = attachWebSocket(server, cfg, svc, log);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  type Msg = { type: string; state?: string; message?: string; speech?: unknown };
+  const open = () =>
+    new Promise<{ ws: InstanceType<typeof WebSocket>; next: () => Promise<Msg> }>((resolve) => {
+      const ws = new WebSocket(`${origin.replace('http', 'ws')}/ws?token=${signCallToken('tabs', cfg.sessionSecret)}`, { headers: { Origin: origin } });
+      const inbox: Msg[] = [];
+      const waiters: ((m: Msg) => void)[] = [];
+      ws.on('message', (d) => {
+        const m = JSON.parse(String(d));
+        const w = waiters.shift();
+        if (w) w(m);
+        else inbox.push(m);
+      });
+      const next = () => new Promise<Msg>((r) => (inbox.length ? r(inbox.shift()!) : waiters.push(r)));
+      ws.on('open', () => resolve({ ws, next }));
+    });
+  try {
+    const a = await open();
+    const b = await open();
+    assert.equal((await a.next()).state, 'UNVERIFIED');
+    assert.equal((await b.next()).state, 'UNVERIFIED');
+    a.ws.send(JSON.stringify({ type: 'utterance', text: 'জল আসছে না' }));
+    const ma = await a.next();
+    const mb = await b.next();
+    assert.equal(ma.state, 'VERIFYING');
+    assert.equal(mb.state, 'VERIFYING'); // tab B followed along
+    assert.equal(mb.speech, undefined); // but only tab A speaks
+    b.ws.send(JSON.stringify({ type: 'utterance', text: 'জল আসছে না' })); // B acts on an old screen
+    assert.equal((await b.next()).type, 'ERROR');
+    assert.equal((await b.next()).state, 'VERIFYING'); // ...and is resynced
+    a.ws.close();
+    b.ws.close();
+    await sockets.idle(1000);
+  } finally {
+    server.close();
+    await repo.close();
+  }
+});
+
+test('stt: a provider rejecting one bad clip does not open the breaker for everyone', async () => {
+  const { CircuitBreaker, Bulkhead, ResilientSTT } = await import('./resilience');
+  const { RejectedInputError } = await import('./openaiCompatible');
+  const { EmptyInputError } = await import('../application/callService');
+  const breaker = new CircuitBreaker('stt:primary', 2);
+  const stt = new ResilientSTT(
+    [{ id: 'stt:primary', breaker, impl: { transcribe: async () => { throw new RejectedInputError('HTTP 400'); } } }],
+    new Bulkhead(2, 2), { info() {}, warn() {}, error() {} }, { inc() {} },
+  );
+  const audio = { data: Buffer.from('x'), mimeType: 'audio/webm' };
+  for (let i = 0; i < 5; i++) await assert.rejects(stt.transcribe(audio, 'bn-IN'), EmptyInputError);
+  assert.equal(breaker.state, 'closed');
+});

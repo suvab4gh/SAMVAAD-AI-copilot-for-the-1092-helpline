@@ -1,12 +1,13 @@
 @import "tailwindcss";
 /* Self-hosted (OFL): no third-party font request, so the strict CSP and data-residency rules hold. */
-@import "@fontsource/atkinson-hyperlegible/400.css";
-@import "@fontsource/atkinson-hyperlegible/700.css";
+@import "@fontsource/noto-sans/400.css";
+@import "@fontsource/noto-sans/700.css";
+@import "@fontsource/noto-sans-bengali/400.css";
+@import "@fontsource/noto-sans-bengali/700.css";
 
 @theme {
-  /* Atkinson Hyperlegible: designed for low-vision readability. It has no Bengali glyphs, so Bengali text
-     falls through to the OS Bengali font (Noto Sans Bengali / Nirmala UI / Vrinda). */
-  --font-sans: "Atkinson Hyperlegible", "Noto Sans Bengali", "Nirmala UI", "Vrinda", ui-sans-serif, system-ui, sans-serif;
+  /* Noto Sans + Noto Sans Bengali: the UX4G / DBIM standard for government interfaces in Indian scripts. */
+  --font-sans: "Noto Sans", "Noto Sans Bengali", ui-sans-serif, system-ui, sans-serif;
 }
 
 @layer base {

@@ -65,8 +65,8 @@ async function main() {
     metrics: () => metrics.render(),
   });
   const server = createServer(app);
-  const wss = attachWebSocket(server, cfg, calls, log);
-  metrics.gauge('samvaad_ws_connections', {}, () => wss.clients.size);
+  const sockets = attachWebSocket(server, cfg, calls, log);
+  metrics.gauge('samvaad_ws_connections', {}, () => sockets.wss.clients.size);
 
   if (cfg.production) {
     const dist = path.join(process.cwd(), 'dist');
@@ -98,14 +98,28 @@ async function main() {
     }),
   );
 
-  const shutdown = (signal: string) => {
+  // Graceful stop: refuse new work, let in-flight calls finish saving, then close. Runs once.
+  let stopping = false;
+  const shutdown = async (signal: string, code = 0) => {
+    if (stopping) return;
+    stopping = true;
     log.info('server.stopping', { signal });
-    wss.clients.forEach((c) => c.close(1001, 'server restarting'));
-    server.close(() => repo.close().finally(() => process.exit(0)));
-    setTimeout(() => process.exit(1), 10_000).unref();
+    setTimeout(() => process.exit(1), 10_000).unref(); // hard stop if something hangs
+    server.close();
+    await sockets.idle(8_000);
+    sockets.wss.clients.forEach((c) => c.close(1001, 'server restarting')); // browsers reconnect to the next instance
+    await repo.close().catch(() => undefined);
+    process.exit(code);
   };
-  process.on('SIGTERM', () => shutdown('SIGTERM'));
-  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  // One bad promise must not drop every live call: log it and carry on.
+  process.on('unhandledRejection', (e) => log.error('process.unhandled_rejection', { error: String(e) }));
+  // After an uncaught exception the process state is unknown: drain, exit non-zero, let Docker restart us.
+  process.on('uncaughtException', (e) => {
+    log.error('process.uncaught_exception', { error: String(e), stack: e.stack?.split('\n').slice(0, 5).join(' | ') });
+    void shutdown('uncaughtException', 1);
+  });
 }
 
 main().catch((e) => {

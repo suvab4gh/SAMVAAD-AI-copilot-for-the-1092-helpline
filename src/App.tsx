@@ -4,6 +4,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Analysis, CallEventRecord, CallState, EscalationReason } from '../shared/protocol';
 import { Icon, type IconName } from './icons';
+import { STRINGS } from './i18n';
 import { useCall, type UiState } from './useCall';
 
 type Tone = 'neutral' | 'info' | 'warn' | 'ok' | 'danger';
@@ -18,7 +19,9 @@ const TONE: Record<Tone, { box: string; icon: string }> = {
 
 // What is happening, and what the officer should do about it. Plain words, no internal state names.
 const STATUS: Record<UiState, { tone: Tone; icon: IconName; title: string; todo: string }> = {
-  CONNECTING: { tone: 'neutral', icon: 'plug', title: 'Connecting to the call server', todo: 'Wait a moment. If this takes longer than 10 seconds, check the network and start a new call.' },
+  STARTING: { tone: 'neutral', icon: 'plug', title: 'Opening a new call', todo: 'This takes a second.' },
+  START_FAILED: { tone: 'danger', icon: 'alert', title: 'Could not open a call', todo: 'Read the message below, then start a new call.' },
+  RECONNECTING: { tone: 'neutral', icon: 'plug', title: 'Reconnecting to the server', todo: 'The call is saved. Keep the caller on the line; this usually takes a few seconds.' },
   UNVERIFIED: { tone: 'info', icon: 'mic', title: 'Ready to listen', todo: 'Press Record and let the caller describe the problem in their own words. Press Stop when they finish.' },
   RECORDING: { tone: 'info', icon: 'mic', title: 'Recording the caller', todo: 'Let the caller speak. Press Stop when they are done.' },
   PROCESSING: { tone: 'neutral', icon: 'spinner', title: 'Understanding the call', todo: 'Turning speech into text and pulling out the details. Usually a few seconds.' },
@@ -223,7 +226,7 @@ function CopyId({ id }: { id: string }) {
 export default function App() {
   const c = useCall();
   const canTalk = c.ui === 'UNVERIFIED' || c.ui === 'VERIFYING';
-  const done = c.ui === 'CONFIRMED' || c.ui === 'ESCALATED';
+  const done = c.terminal || c.ui === 'START_FAILED';
   const askedAgain = c.ui === 'UNVERIFIED' && c.events.at(-1)?.action === 'ask_again';
   const status = askedAgain
     ? { ...STATUS.UNVERIFIED, tone: 'warn' as Tone, icon: 'repeat' as IconName, title: 'Caller said the summary was wrong', todo: 'Ask them to explain the problem again, then press Record. One more “no” hands the call to an officer.' }
@@ -348,7 +351,10 @@ export default function App() {
           {c.error && (
             <p role="alert" className="flex items-start gap-2 rounded-lg border border-red-300 bg-white px-4 py-3 text-red-800">
               <Icon name="alert" className="mt-0.5 size-5 shrink-0" />
-              <span>{c.error}</span>
+              <span>{c.error.detail ?? STRINGS.en.errors[c.error.code]}</span>
+              {c.error.code === 'connectionLost' && (
+                <button type="button" onClick={c.retry} className="ml-auto font-bold underline">{STRINGS.en.actions.reconnect}</button>
+              )}
             </p>
           )}
 
