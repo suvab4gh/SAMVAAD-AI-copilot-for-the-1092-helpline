@@ -1,1 +1,18 @@
 @import "tailwindcss";
+/* Self-hosted (OFL): no third-party font request, so the strict CSP and data-residency rules hold. */
+@import "@fontsource/noto-sans/400.css";
+@import "@fontsource/noto-sans/700.css";
+@import "@fontsource/noto-sans-bengali/400.css";
+@import "@fontsource/noto-sans-bengali/700.css";
+
+@theme {
+  /* Noto Sans + Noto Sans Bengali: the UX4G / DBIM standard for government interfaces in Indian scripts. */
+  --font-sans: "Noto Sans", "Noto Sans Bengali", ui-sans-serif, system-ui, sans-serif;
+}
+
+@layer base {
+  :focus-visible {
+    outline: 3px solid var(--color-sky-700);
+    outline-offset: 2px;
+  }
+}

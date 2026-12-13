@@ -1,85 +1,58 @@
-# SAMVAAD — 1092 Helpline AI Copilot
+# SAMVAAD: Helpline AI Copilot
 
-SAMVAAD is an AI-powered helpline copilot that handles citizen audio calls in local dialects, transcribes them, extracts structured intent via Gemini, and runs a state-machine verification loop before escalating to a human agent.
+**An open-source AI assistant for citizen helpline officers, Bengali first.**
+It listens to a caller, understands the complaint, reads it back to confirm, and hands the call to a human when it's unsure or the caller is in danger.
 
-This repository contains both the React frontend and the Express/WebSocket backend integrated into a single runnable full-stack application.
+> 🧭 Project goal: a learning project built to production standards, so it can become a real product for regional helplines (West Bengal first, other states next).
 
-## Prerequisites
+## What it does (30 seconds)
+1. 🎙️ The officer records the caller (Bengali, Hindi, English, or mixed).
+2. 📝 Speech becomes text (open-source Whisper server).
+3. 🧠 An LLM pulls out the issue, place, urgency and mood (Ollama / vLLM with Sarvam-M, Llama, …).
+4. 🔁 It reads back *"আপনি বলছেন বেহালায় জল আসছে না, তাই তো?"*. Yes → registered. No twice → human.
+5. 🚨 Danger words (আগুন, বাঁচাও, …), a distressed caller, low confidence, or an AI failure → **straight to a human**, no AI guessing.
 
-- Node.js (v18 or higher recommended)
-- API Keys for Google Gemini (and optionally Bhashini for real STT/TTS)
-
-## Getting Started on Your Local Machine
-
-### 1. Download the Code
-Clone the repository to your local machine:
-
-```bash
-git clone <repository_url>
-cd samvaad
-```
-
-### 2. Install Dependencies
-Install all the required Node.js packages using npm:
-
+## Run it (no keys, no GPU)
 ```bash
 npm install
-```
-
-### 3. Environment Variables
-Create a `.env` file in the root directory. You can copy the template from `.env.example`:
-
-```bash
-cp .env.example .env
-```
-
-Open `.env` and configure your API keys:
-```env
-# Required: Your Google Gemini API Key
-GEMINI_API_KEY=your_gemini_api_key_here
-
-# Optional: Bhashini Keys for real STT/TTS (Mock mode is enabled by default)
-BHASHINI_INFERENCE_KEY=your-inference-api-key
-BHASHINI_ASR_URL=https://dhruva-api.bhashini.gov.in/services/inference/pipeline
-BHASHINI_TTS_URL=https://dhruva-api.bhashini.gov.in/services/inference/pipeline
-
-# By default, mock STT/TTS is enabled so you can test without Bhashini keys
-MOCK_STT=1
-MOCK_TTS=1
-```
-
-### 4. Run the Development Server
-Start the full-stack development server. This will launch both the Express WebSocket backend and the Vite React frontend.
-
-```bash
 npm run dev
 ```
+Open http://localhost:3000 and click **Water complaint** or **Fire emergency**.
 
-### 5. Open the Application
-Open your browser and navigate to:
-[http://localhost:3000](http://localhost:3000)
+Needs Node ≥ 22.13.
 
-## How It Works
-
-1. **Audio Capture**: The React frontend captures your microphone in 2-second chunks and sends them via WebSocket to the server.
-2. **STT (Speech-to-Text)**: The server passes the audio to Bhashini (or uses a mock fallback).
-3. **LLM Layer**: Once the user stops speaking, the accumulated transcript is sent to Google Gemini 1.5 Flash to extract a structured JSON intent (Location, Issue, Urgency, etc.).
-4. **State Machine**: The server evaluates the urgency and confidence. It either directly escalates to a human agent or generates a follow-up TTS question to verify the details with the citizen.
-5. **Dashboard**: The React UI updates in real-time to show the agent the exact state of the call, the transcript, and the structured intelligence.
-
-## Running in Production
-
-To build and run the optimized production version locally or on a standard VPS:
-
+## Run it with a real open-source LLM
 ```bash
-npm run build
-npm start
+echo "SESSION_SECRET=$(openssl rand -hex 32)" > .env
 ```
+```bash
+docker compose up -d
+```
+```bash
+docker compose exec ollama ollama pull llama3.1:8b
+```
+Other models: see `.env.example` and [ADR-0002](docs/adr/0002-open-source-openai-compatible-providers.md).
 
-## Deployment to Vercel
+## Commands
+| Command | Does |
+|---|---|
+| `npm run dev` | Server + UI with hot reload |
+| `npm test` | 32 tests, about 1 s |
+| `npm run check` | types + tests + build (CI runs this) |
+| `npm start` | production mode (needs real config, see `.env.example`) |
+| `npm run loadtest -- http://localhost:3000 200 2000` | 2,000 simulated calls, 200 at a time (demo mode) |
+| `npm run backup -- backup.db` | online, consistent copy of the database |
 
-If you'd like to deploy this application to Vercel, note that **Vercel's Serverless environment does not support long-running WebSockets**, which the `backend` uses heavily. 
+## Docs
+- 🗺️ [Architecture](docs/ARCHITECTURE.md): how the code fits together
+- 📈 [Scaling & failure modes](docs/SCALING.md): what breaks, what happens, how far it goes
+- 📒 [Change log + learning journal](docs/CHANGELOG.md): what changed, when, why
+- ⚖️ [Decisions (ADRs)](docs/adr/README.md): why we chose X over Y
+- 🛣️ [Roadmap](docs/ROADMAP.md): what's next
+- 🤝 [Contributing](CONTRIBUTING.md) · 🔒 [Security](SECURITY.md)
 
-For the simplest cloud deployment of standard WebSocket + SQLite architecture, a container-based service like [Railway](https://railway.app/), [Render](https://render.com/), or [Fly.io](https://fly.io/) is strongly recommended over Vercel. 
+## Status
+⚠️ **Prototype.** Not for real callers until officer login, real STT and an encryption-at-rest setup are in place (see Roadmap).
 
-However, you can deploy the React frontend separately. A `vercel.json` file is included in this repository to configure Vercel to just build and serve the static React frontend from `dist` if deployed there. If deploying the frontend to Vercel, you will need to host your Node/Express server elsewhere and update the WebSocket URL in `src/App.tsx` to point to your new backend.
+## License
+[Apache-2.0](LICENSE)

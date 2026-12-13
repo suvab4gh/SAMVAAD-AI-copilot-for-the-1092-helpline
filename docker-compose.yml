@@ -1,0 +1,36 @@
+# Fully open-source local stack: SAMVAAD + Ollama (LLM on your own machine, no data leaves it).
+#   echo "SESSION_SECRET=$(openssl rand -hex 32)" > .env
+#   docker compose up -d
+#   docker compose exec ollama ollama pull llama3.1:8b      # once; or any model, see docs/ADR-0002
+#   open http://localhost:3000
+# STT stays "mock" here (DEMO_MODE=1). Add a Whisper server and set STT_* to go fully real.
+services:
+  app:
+    build: .
+    ports: ["3000:3000"]
+    environment:
+      SESSION_SECRET: ${SESSION_SECRET:?put SESSION_SECRET in .env}
+      DEMO_MODE: "1"
+      DEFAULT_LANGUAGE: ${DEFAULT_LANGUAGE:-bn-IN}
+      LLM_PROVIDER: openai-compatible
+      LLM_BASE_URL: http://ollama:11434/v1
+      LLM_MODEL: ${LLM_MODEL:-llama3.1:8b}
+      PROVIDER_TIMEOUT_MS: "60000"
+    volumes: ["samvaad-data:/app/data"]
+    depends_on: [ollama]
+    restart: unless-stopped
+    # Least privilege: if the app is ever compromised it cannot write outside /app/data, gain privileges or use raw sockets.
+    read_only: true
+    tmpfs: ["/tmp"] # tsx compiles TypeScript into the temp dir
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    mem_limit: 512m
+    pids_limit: 256
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "5" } } # bounded disk use
+  ollama:
+    image: ollama/ollama # not published on a host port: only the app can reach it
+    volumes: ["ollama-models:/root/.ollama"]
+    restart: unless-stopped
+volumes:
+  samvaad-data:
+  ollama-models:
